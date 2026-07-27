@@ -11,6 +11,7 @@ extern "C" {
 int gpu_source_start(volatile uint64_t *doorbell, volatile int *event_state,
                      uint64_t events, uint64_t interval_ns);
 int gpu_source_synchronize(void);
+int gpu_source_reset(void);
 const char *gpu_source_last_error(void);
 
 #ifdef __cplusplus

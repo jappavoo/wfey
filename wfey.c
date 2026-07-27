@@ -846,6 +846,12 @@ main(int argc, char **argv)
     fprintf(stderr, "gpu_source_start: %s\n", gpu_source_last_error());
     exit(EXIT_FAILURE);
   }
+  // explicitly destroys the primary CUDA context 
+  // and releases all allocated resources associated with the current device in the current host process
+  if (gpu_source_reset() != 0) {
+    fprintf(stderr, "gpu_source_reset: %s\n", gpu_source_last_error());
+    exit(EXIT_FAILURE);
+  }
 #else
   pthread_barrier_wait(&srcbarrier);
 #endif
