@@ -703,32 +703,14 @@ main(int argc, char **argv)
   sigaction(SIGUSR1, &sigact, &old_sigact);
 
   /* ------- Init Mailboxes ------- */
-#ifdef GPU_SOURCE
-  if (gpu_managed_alloc((void **)&Mailboxes,
-                        sizeof(struct MailBox) * Num_Processors) != 0) {
-    fprintf(stderr, "gpu_managed_alloc(Mailboxes): %s\n",
-            gpu_source_last_error());
-    exit(EXIT_FAILURE);
-  }
-#else
   Mailboxes = malloc(sizeof(struct MailBox) * Num_Processors);
-#endif
   
   /* ------- Init Event Processors ------- */
   // eventSignal initalization will be handled by the EP thread
   struct EventProcessor *Processors = NULL;
 // in mailbox version, memory for event processors may not need to be allocated as unified memory, 
 // since doorbell can be access through Sources[0].mb->db.db
-#ifdef GPU_SOURCE
-  if (gpu_managed_alloc((void **)&Processors, // Processor is a pointer to EventProcessor struct
-                        sizeof(struct EventProcessor) * Num_Processors) != 0) {
-    fprintf(stderr, "gpu_managed_alloc(Processors): %s\n",
-            gpu_source_last_error());
-    exit(EXIT_FAILURE);
-  }
-#else
   Processors = malloc(sizeof(struct EventProcessor) * Num_Processors);
-#endif
 
   for (int i=0; i<Num_Processors; i++) {
     ep_t eproc = &Processors[i];
@@ -765,16 +747,7 @@ main(int argc, char **argv)
 
   /* ------- Init Sources ------- */
   struct Source *Sources = NULL;
-#ifdef GPU_SOURCE
-  if (gpu_managed_alloc((void **)&Sources,
-                        sizeof(struct Source) * Num_Sources) != 0) {
-    fprintf(stderr, "gpu_managed_alloc(Sources): %s\n",
-            gpu_source_last_error());
-    exit(EXIT_FAILURE);
-  }
-#else
   Sources = malloc(sizeof(struct Source) * Num_Sources);
-#endif
   
   for (int i=0; i<Num_Sources; i++) {
     source_t src = &Sources[i];
@@ -934,15 +907,9 @@ main(int argc, char **argv)
   fclose(latency_stream);
   //fflush(stdout);
 
-#ifdef GPU_SOURCE
-  gpu_managed_free(Sources);
-  gpu_managed_free(Processors);
-  gpu_managed_free(Mailboxes);
-#else
   free(Sources);
   free(Processors);
   free(Mailboxes);
-#endif
   exit(EXIT_SUCCESS);
 }
  

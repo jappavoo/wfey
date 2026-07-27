@@ -42,16 +42,6 @@ __global__ void gpu_source_kernel(uint64_t *doorbell, int *event_state,
   }
 }
 
-extern "C" int gpu_managed_alloc(void **ptr, size_t size)
-{
-  return cuda_ok(cudaMallocManaged(ptr, size));
-}
-
-extern "C" int gpu_managed_free(void *ptr)
-{
-  return cuda_ok(cudaFree(ptr));
-}
-
 extern "C" int gpu_source_start(volatile uint64_t *doorbell,
                                  volatile int *event_state,
                                  uint64_t events,

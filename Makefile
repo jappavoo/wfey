@@ -5,7 +5,7 @@ CFLAGS += -D COHERENCY_LINE_SIZE=${clinesize}
 LIBRARIES = -lpthread -lm
 INCLUDES = include
 
-TARGETS = busypoll_nodb busypoll_db wfe_nodb wfe_db_nomon wfe_db_mon hwmon_test
+TARGETS = busypoll_nodb busypoll_db wfe_nodb wfe_db_nomon wfe_db_mon hwmon_test wfe_db_mon_gpu_src
 .PHONY: clean
 
 all: ${TARGETS}
