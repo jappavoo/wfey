@@ -16,6 +16,8 @@
 #define WITHPERF 2
 #define TOTAL_PERF_EVENTS 2
 
+//#define WFEY_PERF_DEBUG
+
 //#define BEAST ## If on beast (not dynamic pmu w/ sparks)
 
 struct read_format {

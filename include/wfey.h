@@ -11,8 +11,9 @@
 
 // ----- Global Memory ----- //
 
-int Num_Sources = 0;
-int Num_Processors = 0;
+// Num_Processors
+// Num_Sources
+// Num_Sources;
 // Mailboxes
 // Doorbells
 
@@ -72,10 +73,19 @@ union EventSignal {
   doorbell_t db;
 #endif
 };
+
+#ifndef GPU_SOURCE
 _Static_assert(sizeof(union Event) == CACHE_LINE_SIZE,
                "union eventdesc bad size");
 _Static_assert(sizeof(union EventSignal) == CACHE_LINE_SIZE,
                "union EventSignal bad size");
+#endif
+
+// ----- Event State Logic ---- //
+
+bool source_event_isActive(volatile int state);
+void source_event_activate(union Event *event);
+void source_event_reset(union Event *event);
 
 /// --- MailBox --- ///
 struct MailBox_Slot {
@@ -89,8 +99,6 @@ struct MailBox {
   struct MailBox_Slot *mb;
 };
 
-// 1 mailbox per event processor
-struct MailBox *Mailboxes = NULL;
 
 /// --- Event Processors --- ///
 typedef struct EventProcessor *ep_t;

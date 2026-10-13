@@ -1,11 +1,13 @@
 O:=0
 CFLAGS += -g -O${O} -std=gnu99 -MD -MP -Wall -Werror
+NVCCFLAGS += -G -g -O${O} --diag-suppress=20094 --std=c++17
 clinesize=$(shell cat /sys/devices/system/cpu/cpu0/cache/*/coherency_line_size | head -1)
 CFLAGS += -D COHERENCY_LINE_SIZE=${clinesize}
 LIBRARIES = -lpthread -lm
 INCLUDES = include
 
-TARGETS = busypoll_nodb busypoll_db wfe_nodb wfe_db_nomon wfe_db_mon hwmon_test wfe_db_mon_gpu_src
+
+TARGETS = busypoll_nodb busypoll_db wfe_nodb wfe_db_nomon wfe_db_mon wfe_db_mon_gpu_src hwmon_test
 .PHONY: clean
 
 all: ${TARGETS}
@@ -39,30 +41,23 @@ wfe_db_mon: wfe_db_mon.o wfey_hwmon.o logging.o
 wfe_db_mon.o: wfey.c
 	${CC} ${CFLAGS} -c -DUSE_DOORBELL -DUSE_MONITOR -o $@ wfey.c 
 
+### uses wfe with doorbells and monitors with gpu sources
+wfe_db_mon_gpu_src: wfe_db_mon_gpu_src.o wfey_hwmon.o logging.o gpu_source_db_mon.o
+	nvcc ${NVCCFLAGS} -o $@ $^ ${LIBRARIES}
+wfe_db_mon_gpu_src.o: wfey.c include/gpu_source.h
+	${CC} ${CFLAGS} -c -DUSE_DOORBELL -DUSE_MONITOR -DGPU_SOURCE -o $@ wfey.c
+gpu_source_db_mon.o: gpu_source.cu include/gpu_source.h
+	nvcc ${NVCCFLAGS} -c -DUSE_DOORBELL -DUSE_MONITOR -DGPU_SOURCE -o $@ gpu_source.cu
+
+
 logging.o: logging.c ${INCLUDES}/logging.h
 	${CC} ${CFLAGS} -c $^
-
 wfey_hwmon.o: wfey_hwmon.c ${INCLUDES}/wfey_hwmon.h
 	${CC} ${CFLAGS} -c $^ 
+
+
 hwmon_test: wfey_hwmon.c ${INCLUDES}/wfey_hwmon.h
 	${CC} -D __STAND_ALONE__ ${CFLAGS} -o $@ $^
 
-gpu_source.o: gpu_source.cu include/gpu_source.h
-	nvcc -O0 -g -std=c++17 -c -o $@ gpu_source.cu
-
-wfe_db_mon_gpu_src.o: wfey.c include/gpu_source.h
-	${CC} ${CFLAGS} -c -DUSE_DOORBELL -DUSE_MONITOR -DGPU_SOURCE -o $@ wfey.c
-
-wfe_db_mon_gpu_src: wfe_db_mon_gpu_src.o wfey_hwmon.o gpu_source.o logging.o
-	nvcc -o $@ $^ ${LIBRARIES}
-
-cuda_doorbell_smoke: cuda_doorbell_smoke.cu
-	nvcc -O0 -g -std=c++17 -o $@ $<
-
-cuda_wfe_doorbell_smoke: cuda_wfe_doorbell_smoke.cu
-	nvcc -O0 -g -std=c++17 -Xcompiler -pthread -o $@ $<
-
 clean:
-	rm -f $(wildcard *~ *.o *.d *.h.gch *.out ${TARGETS} wfe_db_mon_gpu_src cuda_doorbell_smoke cuda_wfe_doorbell_smoke)
-
--include $(wildcard *.d)
+	rm -f $(wildcard *~ *.o *.d *.h.gch *.out ${TARGETS})

@@ -15,15 +15,18 @@
 #include "include/perf.h"
 #include "include/wfey_hwmon.h"
 #include "include/logging.h"
+
 #ifdef GPU_SOURCE
 #include "include/gpu_source.h"
-#endif
-#if defined(GPU_SOURCE) && !defined(USE_DOORBELL)
-#error "GPU_SOURCE requires USE_DOORBELL"
 #endif
 
 //#define VERBOSE
 
+pthread_barrier_t endbarrier;
+pthread_barrier_t idlebarrier; // TODO remove when all instances removed
+int Num_Sources = 0;
+int Num_Processors = 0;
+struct MailBox *Mailboxes = NULL; // 1 mailbox per event processor
 
 bool source_event_isActive(volatile int state)
 {
@@ -35,9 +38,7 @@ void source_event_activate(union Event *event)  {
   // if already active then don't continue
   // already processing an event
   // relay this back to source so no signal sent
-  // 
-  // ts_now(&(this->start_ts));
-  //__atomic_store_n(&(this->event.state), SRC_EVENT_ACTIVE, __ATOMIC_SEQ_CST);
+  
   __atomic_store_n(&event->state, SRC_EVENT_ACTIVE, __ATOMIC_SEQ_CST);
 }
 
@@ -47,30 +48,6 @@ void source_event_reset(union Event *event) {
   // end if 0 if miss -- 
   __atomic_store_n(&(event->state), SRC_EVENT_RESET,
 		   __ATOMIC_SEQ_CST);
-  // TODO there should probably~ be a lock involved here :p
-  // min might be wrong! or this process can be really fast
-  
-  /* if (source_event_isActive(this)) { // Give up if this is true */
-  /*   return; */
-  /* } */
-  
-
-/*   uint64_t ns = ts_diff(this->start_ts, this->end_ts); */
-
-/*   // become an assert TODO */
-/*   if ( (int64_t)ns <= 0 ) { // Give up again -- shenanigans occured */
-/*     return; */
-/*   } */
-
-/*   this->totalns += ns; */
-/*   this->count++; */
-
-/*   if ( ns < this->minns ) { this->minns = ns; } */
-/*   if ( ns > this->maxns ) { this->maxns = ns; } */
-/* #ifdef VERBOSE */
-/*   fprintf(stderr, "%d: Diff=%ld, TotalNS=%ld, Count=%ld, Min=%lu, Max=%lu\n", */
-/* 	  this->id, ns, this->totalns, this->count, this->minns, this->maxns); */
-/* #endif */
 }
 
 
@@ -129,12 +106,6 @@ static inline uint64_t memwork() {
       bytes_read += (uint64_t) result;
     }
   }
-
-  /* int i; */
-  /* fprintf(stderr, "memarr:\n"); */
-  /* for ( i = 0; i<arrsize; i++) { */
-  /*   fprintf(stderr, "Element %d: %u\n", i, memarr[i]); */
-  /* } */
 
 #ifdef MEMCHECK  
   double_t time_spent_tot = 0;
@@ -362,8 +333,7 @@ epThread(void *arg)
     (read instead of scanf to reduce time from conversion -- of hot path)
   */
   // we are now ready to accept events
-  pthread_barrier_wait(eparg->barrier);
-
+  pthread_barrier_wait(eparg->barrier);  
 #if WITHPERF == 2
   ts_now(&(active_time_start));
 #endif // WITHPERF 2
@@ -381,8 +351,8 @@ epThread(void *arg)
 #ifdef BEAST
   start_energy = wfey_hwmon_joules_read(eparg->cpu);
 #endif
-  
-  while ( !this->end_flag ) {    
+
+  while ( !this->end_flag ) {
 #ifndef BUSY_POLL
 
 #if WITHPERF == 2
@@ -452,22 +422,23 @@ epThread(void *arg)
     handle_error("perf read");
   }
 
-  if (getenv("WFEY_PERF_DEBUG") != NULL) {
-    fprintf(stderr, "perf read rc=%d nr=%"PRIu64" enabled=%"PRIu64" running=%"PRIu64"\n",
-            rc, counter_results.nr, counter_results.time_enabled,
-            counter_results.time_running);
+#ifdef WFEY_PERF_DEBUG
+  fprintf(stderr, "perf read rc=%d nr=%"PRIu64" enabled=%"PRIu64" running=%"PRIu64"\n",
+	  rc, counter_results.nr, counter_results.time_enabled,
+	  counter_results.time_running);
+  
+  for(int i = 0; i < counter_results.nr; i++) {
+    fprintf(stderr, "perf value[%d]=%"PRIu64" id=%"PRIu64" lost=%"PRIu64"\n",
+	    i, counter_results.values[i].value,
+	    counter_results.values[i].id,
+	    counter_results.values[i].lost);
   }
+#endif // WFEY_PERF_DEBUG
 
   for(int i = 0; i < counter_results.nr; i++) {
-    if (getenv("WFEY_PERF_DEBUG") != NULL) {
-      fprintf(stderr, "perf value[%d]=%"PRIu64" id=%"PRIu64" lost=%"PRIu64"\n",
-              i, counter_results.values[i].value,
-              counter_results.values[i].id,
-              counter_results.values[i].lost);
-    }
     for(int j = 0; j < TOTAL_PERF_EVENTS ;j++){
       if(counter_results.values[i].id == pe_id[j]){
-        pe_val[j] = counter_results.values[i].value;
+	pe_val[j] = counter_results.values[i].value;
       }
     }
   }
@@ -517,11 +488,11 @@ void * sourceThread(void *arg) {
   doorbell_t *db = &(this->mb->db.db);
 #endif
   struct MailBox_Slot *mb_slot = &(this->mb->mb[(this->id)-1]); // srcs start at 1 index
-  mb_slot->id = this->id;
-  mb_slot->work_func = this->work_func;
-  mb_slot->event = &this->event;
+  /* mb_slot->id = this->id; */
+  /* mb_slot->work_func = this->work_func; */
+  /* mb_slot->event = &this->event; */
 
-  // Add random delay to sleep time -- ?: should this delay be randomized every time? too much float math i think
+  // Add random delay to sleep time 
   double mod_perc = (double)(rand()%(DELAYADD + 1))/100.0; // rand()%((max+1)-min) + min
   double delay_modifier = delay * mod_perc;
   delay = ( (rand()%2) == 0 ) ? delay + delay_modifier : delay - delay_modifier;
@@ -596,24 +567,20 @@ int
 main(int argc, char **argv)
 {
   /* ------- Variables ------- */
-  pthread_barrier_t       epbarrier;
 #ifndef GPU_SOURCE
   pthread_barrier_t       srcbarrier;
   struct SourceThreadArg  *sarg;
-  struct IdleThreadArg    *iarg;
 #endif
+  pthread_barrier_t       epbarrier;
+  struct IdleThreadArg    *iarg;
   struct EPThreadArg      *eparg;
 
   int                     opt;
-#ifndef GPU_SOURCE
+
   pthread_t               tid;
   uint64_t cores_per_socket, sockets, total_cpu;
   uint64_t num_idle = 0;
-#endif
-#ifdef GPU_SOURCE
-  uint64_t gpu_events = 0;
-  uint64_t gpu_interval_ns = 0;
-#endif
+  
   double event_rate;
   int id = 0;
   uint64_t cpuid = 1;
@@ -669,28 +636,19 @@ main(int argc, char **argv)
     exit(EXIT_FAILURE);
   }
 
-#ifdef GPU_SOURCE
-  if (Num_Sources != 1) {
-    fprintf(stderr, "GPU_SOURCE currently supports exactly one source\n");
-    exit(EXIT_FAILURE);
-  }
-#endif
-
   double event_rate_per_source = event_rate / (double)Num_Sources;
-  double srcsleep                       = 1.0/event_rate_per_source;
-#ifdef GPU_SOURCE
-  gpu_events = (uint64_t)(event_rate_per_source * SECTORUN);
-  if ((event_rate > 0.0) && (gpu_events == 0)) { gpu_events = 1; }
-  gpu_interval_ns = (uint64_t)((double)NSEC_IN_SECOND / event_rate_per_source);
-#endif
+  double srcsleep                       = 1.0/event_rate_per_source; // in seconds
+  printf("sleep: %f\n", srcsleep);
   
+/* #ifdef GPU_SOURCE */
+/*   gpu_events = (uint64_t)(event_rate_per_source * SECTORUN); */
+/*   if ((event_rate > 0.0) && (gpu_events == 0)) { gpu_events = 1; } */
+/*   gpu_interval_ns = (uint64_t)((double)NSEC_IN_SECOND / event_rate_per_source); */
+/* #endif */
   
-#ifndef GPU_SOURCE
   getCPUInfo(&cores_per_socket, &sockets);
   total_cpu = cores_per_socket * sockets;
-#endif
   
-
   /* ------- Init Signal Handler ------- */
   struct sigaction sigact;
   struct sigaction old_sigact;
@@ -708,8 +666,8 @@ main(int argc, char **argv)
   /* ------- Init Event Processors ------- */
   // eventSignal initalization will be handled by the EP thread
   struct EventProcessor *Processors = NULL;
-// in mailbox version, memory for event processors may not need to be allocated as unified memory, 
-// since doorbell can be access through Sources[0].mb->db.db
+  // in mailbox version, memory for event processors may not need to be allocated as unified memory, 
+  // since doorbell can be access through Sources[0].mb->db.db
   Processors = malloc(sizeof(struct EventProcessor) * Num_Processors);
 
   for (int i=0; i<Num_Processors; i++) {
@@ -733,7 +691,6 @@ main(int argc, char **argv)
 #ifdef BEAST
     wfey_hwmon_joules_read(eparg->cpu); // cache the paths
 #endif
-
     pthread_create(&eparg->ep->tid, NULL, epThread, eparg);
     if (pthread_detach(eparg->ep->tid) != 0) {
       handle_error("pthread for ep detach failed\n");
@@ -752,8 +709,7 @@ main(int argc, char **argv)
   for (int i=0; i<Num_Sources; i++) {
     source_t src = &Sources[i];
     src->id      = id; id++;
-    // sarg->src->ep = choose_ep(Processors); //&ep;
-    src->ep_id = choose_ep(); // ep id --> Num_Proc needs to be global
+    src->ep_id = choose_ep(); // ep id 
     src->sleep   = srcsleep;
     src->work_type = choose_work(work_perc);
     src->work_func = work_translate(src->work_type);
@@ -765,16 +721,14 @@ main(int argc, char **argv)
     src->minns   = (uint64_t)-1;
     src->maxns   = 0;
     src->count   = 0;
-#ifdef GPU_SOURCE
-    src->work_type = NULL_WORK;
-    src->work_func = &nullwork;
-    src->end_flag = 0;
+
+    // Mailbox slot init
     struct MailBox_Slot *mb_slot = &(src->mb->mb[src->id - 1]);
     mb_slot->id = src->id;
     mb_slot->event_num = 0;
     mb_slot->work_func = src->work_func;
     mb_slot->event = &src->event;
-#endif
+
   }
 
 #ifndef GPU_SOURCE
@@ -791,6 +745,7 @@ main(int argc, char **argv)
       handle_error("pthread for src detach failed\n");
     }
   }
+#endif
   
   /* ------- Init and Run Idle Cores ------- */
   /*
@@ -801,17 +756,25 @@ main(int argc, char **argv)
     |  Idle Threads   |
     -------------------  
   */
+#ifdef GPU_SOURCE
+  num_idle = total_cpu - (Num_Processors + META_THREAD);
+#else
   num_idle = total_cpu - (Num_Processors + Num_Sources + META_THREAD);
+#endif
   
   /* Error Checking */
-  if ((Num_Processors + Num_Sources) > (total_cpu - META_THREAD) ) {
+  if ( num_idle < 0 ) {
     fprintf( stderr, "There are too many event processors & source threads to fit on all cores across the socket(s) -- Try a total of <%ld\n", total_cpu-META_THREAD);
     exit(EXIT_FAILURE);
   }
 
   int source_end = cpuid; // all events and sources allocated first (might need +1)
 
+#ifdef GPU_SOURCE
+  if (num_idle != 0) { pthread_barrier_init(&endbarrier, NULL, num_idle + 1); }
+#else
   if (num_idle != 0) { pthread_barrier_init(&endbarrier, NULL, num_idle + Num_Sources + 1); }
+#endif
     
   for (int i = source_end; i < total_cpu; i++){ 
     iarg = malloc(sizeof(struct IdleThreadArg));
@@ -819,8 +782,6 @@ main(int argc, char **argv)
     iarg->barrier = &endbarrier; // TODO -- is this used in struct? JF: currently not used, maybe we can force it used in IdleThread function, or we can just remove it.
     pthread_create(&tid, NULL, idleThread, iarg);
   } 
-
-#endif
 
   pinCpu(RUNNER_CPU, "main thread");
 
@@ -840,30 +801,30 @@ main(int argc, char **argv)
   
   // Start the Benchmark (Sources)
 #ifdef GPU_SOURCE
-  if (gpu_source_start(&(Sources[0].mb->db.db),
-                       &(Sources[0].event.state),
-                       gpu_events, gpu_interval_ns) != 0) {
-    fprintf(stderr, "gpu_source_start: %s\n", gpu_source_last_error());
-    exit(EXIT_FAILURE);
-  }
-  // explicitly destroys the primary CUDA context 
-  // and releases all allocated resources associated with the current device in the current host process
-  if (gpu_source_reset() != 0) {
-    fprintf(stderr, "gpu_source_reset: %s\n", gpu_source_last_error());
-    exit(EXIT_FAILURE);
-  }
+  /* if (gpu_source_start(&(Sources[0].mb->db.db), */
+  /*                      &(Sources[0].event.state), */
+  /*                      gpu_events, gpu_interval_ns) != 0) { */
+  /*   fprintf(stderr, "gpu_source_start: %s\n", gpu_source_last_error()); */
+  /*   exit(EXIT_FAILURE); */
+  /* } */
+
+  int THREADS_PER_BLOCK = 16;
+  int NUM_BLOCKS = (Num_Sources+THREADS_PER_BLOCK-1)/THREADS_PER_BLOCK;
+  kernel_wrapper(NUM_BLOCKS, THREADS_PER_BLOCK, Num_Sources, Sources);
+  
+  
+  /* // explicitly destroys the primary CUDA context  */
+  /* // and releases all allocated resources associated with the current device in the current host process */
+  /* if (gpu_source_reset() != 0) { */
+  /*   fprintf(stderr, "gpu_source_reset: %s\n", gpu_source_last_error()); */
+  /*   exit(EXIT_FAILURE); */
+  /* } */
 #else
   pthread_barrier_wait(&srcbarrier);
 #endif
   
   usleep(TIMETORUN);
 
-#ifdef GPU_SOURCE
-  if (gpu_source_synchronize() != 0) {
-    fprintf(stderr, "gpu_source_synchronize: %s\n", gpu_source_last_error());
-    exit(EXIT_FAILURE);
-  }
-#endif
 
   for (int i=0; i < Num_Processors; i++) {
     ep_t ep = &Processors[i];
@@ -875,20 +836,21 @@ main(int argc, char **argv)
   // Wait for event processor to finish
   pthread_barrier_wait(&epbarrier);
   
-#ifndef GPU_SOURCE
+
   // Extra verification sources not stuck in sleep
   // Individual flags sent because dont want to send a signal
   // to an already cleaned up source
   for (int i=0; i<Num_Sources; i++) {
     source_t src = &Sources[i];
     src->end_flag=1;
+#ifndef GPU_SOURCE
     pthread_kill(src->tid, SIGUSR1);
+#endif
   }
   
-  // Wait for all source and idle threads to clean up and return
+  // Wait for all idle (and source) threads to clean up and return
   pthread_barrier_wait(&endbarrier);
-#endif
-
+  
   // End Logging Thread
   end_flag = 1;
   pthread_join(logger_thread, NULL);
