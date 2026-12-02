@@ -23,6 +23,9 @@ ARGSTR=${PARAMETERS_WO_FLAGS// /_}
 
 LOGPATH="logs/$LOGS/$WFEYCONFIG/$ARGSTR"
 
+echo $LOGPATH
+echo $LOGDATE
+
 if [[ -n $VERBOSE ]]; then
     echo "SCRIPTDIR  = $SCRIPTDIR"
     echo "WFEYCONFIG = $WFEYCONFIG"
@@ -60,6 +63,7 @@ if [[ -n "$BG_TASK" ]]; then
     
     if [[ "$ENERGYTYPE" == "NOMOD" ]]; then
 	#kill -USR1 $powerPID
+	pkill -P $powerPID
 	kill -15 $powerPID
     elif [[ "$ENERGYTYPE" == "WMOD" ]]; then
 	cleanup "$LOGPATH" "$LOGDATE"
