@@ -70,10 +70,7 @@
 #endif
 
 
-pthread_barrier_t endbarrier;
-pthread_barrier_t idlebarrier; // TODO remove when all instances removed
 typedef struct timespec ts_t;
-
 
 static inline int
 ts_now(ts_t *now)

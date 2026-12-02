@@ -45,7 +45,7 @@ static inline void doorbell_press(doorbell_t *db)
 /// --- Work Types --- ///
 enum WorkType { COMP_WORK = 1, MEM_WORK = 2, IO_WORK = 3, NULL_WORK = -1 };
 
-const char* printWorkType(enum WorkType wt) {
+inline const char* printWorkType(enum WorkType wt) {
   switch (wt) {
   case 1:
     return "comp work";
@@ -110,9 +110,11 @@ struct EPThreadArg {
 struct EventProcessor {
   int id;
   pthread_t tid;
-  struct MailBox *mb;
   union EventSignal eventSignal; //dont know what to do with this in the mailbox case
   volatile sig_atomic_t end_flag;
+
+  struct MailBox *mb;
+  struct Log *log;
 };
 
 
@@ -129,17 +131,14 @@ struct Source {
   // ep_t ep;
   int ep_id;
   double sleep;
+  double sleep_mod;
   enum WorkType work_type;
   void (*work_func)();
   union Event event;
-  struct MailBox *mb;
   volatile sig_atomic_t end_flag;
-  ts_t start_ts;
-  ts_t end_ts;
-  uint64_t totalns;
-  uint64_t minns;
-  uint64_t maxns;
-  uint64_t count;
+
+  struct MailBox *mb;
+  struct Log *log;
 };
 
 /// --- Idle Threads --- ///

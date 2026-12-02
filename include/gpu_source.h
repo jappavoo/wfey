@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
   // uncomment for general debug print statments
-  //#define DEBUG
+//#define DEBUG
   
   // uncomment for error checking
 #define ERROR

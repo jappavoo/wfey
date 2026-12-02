@@ -21,7 +21,7 @@
 #endif
 
 //#define VERBOSE
-
+// -------- Global Variables -------- //
 pthread_barrier_t endbarrier;
 pthread_barrier_t idlebarrier; // TODO remove when all instances removed
 int Num_Sources = 0;
@@ -231,10 +231,12 @@ EP_handle_event(ep_t this, struct MailBox_Slot mb)
 #endif
   mb.work_func();
 
+#ifndef GPU_SOURCE
   ts_t timestamp;
   ts_now(&timestamp);
   //fprintf(stderr, "Processor writing event num:%d\n", mb.event_num);
-  buffer_write(mb.event_num, mb.id, this->id, timestamp);
+  buffer_write(mb.event_num, mb.id, this->id, timestamp, this->log);
+#endif
   source_event_reset(mb.event);
 }
 
@@ -476,11 +478,15 @@ void * sourceThread(void *arg) {
   struct SourceThreadArg *sarg = arg;
   source_t this                = sarg->src;
   double   delay               = this->sleep;
-  ts_t     thedelay            = { .tv_sec = 0, .tv_nsec = 0 };
-  ts_t     ndelay              = { .tv_sec = 0, .tv_nsec = 0 };
-  ts_t     nrem                = { .tv_sec = 0, .tv_nsec = 0 };
+  double   delay_mod           = this->sleep_mod;
   int      id                  = this->id;
   char     name[80];
+  
+  ts_t     eventsleep          = { .tv_sec = 0, .tv_nsec = 0 };
+  ts_t     delaysleep          = { .tv_sec = 0, .tv_nsec = 0 };
+  ts_t     nsleep              = { .tv_sec = 0, .tv_nsec = 0 };
+  ts_t     nrem                = { .tv_sec = 0, .tv_nsec = 0 };
+  
   
 #ifdef USE_DOORBELL
   /* ep_t     ep                  = this->ep; */
@@ -492,34 +498,37 @@ void * sourceThread(void *arg) {
   /* mb_slot->work_func = this->work_func; */
   /* mb_slot->event = &this->event; */
 
-  // Add random delay to sleep time 
-  double mod_perc = (double)(rand()%(DELAYADD + 1))/100.0; // rand()%((max+1)-min) + min
-  double delay_modifier = delay * mod_perc;
-  delay = ( (rand()%2) == 0 ) ? delay + delay_modifier : delay - delay_modifier;
+  /* // Add random delay to sleep time  */
+  /* double mod_perc = (double)(rand()%(DELAYADD + 1))/100.0; // rand()%((max+1)-min) + min */
+  /* double delay_modifier = delay * mod_perc; */
+  /* delay = ( (rand()%2) == 0 ) ? delay + delay_modifier : delay - delay_modifier; */
   
   if (delay >= 1.0) {
-    thedelay.tv_sec = (time_t)delay;
-    delay = delay - thedelay.tv_sec;
+    eventsleep.tv_sec = (time_t)delay;
+    delay = delay - eventsleep.tv_sec;
   }
-  thedelay.tv_nsec = delay * (double)NSEC_IN_SECOND;
+  eventsleep.tv_nsec = delay * (double)NSEC_IN_SECOND;
+
+  if (delay_mod >= 1.0) {
+    eventsleep.tv_sec = (time_t)delay_mod;
+    delay_mod = delay_mod - eventsleep.tv_sec;
+  }
+  delaysleep.tv_nsec = delay_mod * (double)NSEC_IN_SECOND;
+  
   
   snprintf(name, 80, "SRC:%p:%d",this,id);
-  
   pinCpu(sarg->cpu, name);
 
   pthread_barrier_wait(sarg->barrier); // waits for all srcs to be ready then sends events
 
   int eventnum = 1;
   ts_t timestamp;
+
+  while (nanosleep(&delaysleep,&nrem)<0) {
+    delaysleep = nrem;
+  }
   
   while ( !this->end_flag ) {
-    ndelay = thedelay;
-    while (nanosleep(&ndelay,&nrem)<0) {
-      if (this->end_flag) {
-	break;
-      }
-      ndelay = nrem;
-    }
     mb_slot->event_num = eventnum;
     if ( source_event_isActive(this->event.state) == true) {
       continue;
@@ -527,7 +536,7 @@ void * sourceThread(void *arg) {
       source_event_activate(&this->event);
       ts_now(&timestamp);
       //fprintf(stderr, "Source writing event num:%d\n", mb_slot->event_num);
-      buffer_write(mb_slot->event_num, mb_slot->id, this->ep_id, timestamp);
+      buffer_write(mb_slot->event_num, mb_slot->id, this->ep_id, timestamp, this->log);
       eventnum++;
     }
 #ifdef USE_DOORBELL
@@ -536,7 +545,16 @@ void * sourceThread(void *arg) {
     SEV();
 #endif
 #endif
-  }
+
+    //TODO finish sleep at end migration 
+    nsleep = eventsleep;
+    while (nanosleep(&nsleep,&nrem)<0) {
+      if (this->end_flag) {
+	break;
+      }
+      nsleep = nrem;
+    }
+  } // end while
 
   free(sarg);
   pthread_barrier_wait(&endbarrier);
@@ -579,9 +597,9 @@ main(int argc, char **argv)
 
   pthread_t               tid;
   uint64_t cores_per_socket, sockets, total_cpu;
-  uint64_t num_idle = 0;
-  
   double event_rate;
+  
+  uint64_t num_idle = 0;
   int id = 0;
   uint64_t cpuid = 1;
   int work_perc = 100; // percent memwork
@@ -637,9 +655,7 @@ main(int argc, char **argv)
   }
 
   double event_rate_per_source = event_rate / (double)Num_Sources;
-  double srcsleep                       = 1.0/event_rate_per_source; // in seconds
-  printf("sleep: %f\n", srcsleep);
-  
+  double srcsleep              = 1.0/event_rate_per_source; // in seconds  
 /* #ifdef GPU_SOURCE */
 /*   gpu_events = (uint64_t)(event_rate_per_source * SECTORUN); */
 /*   if ((event_rate > 0.0) && (gpu_events == 0)) { gpu_events = 1; } */
@@ -670,15 +686,20 @@ main(int argc, char **argv)
   // since doorbell can be access through Sources[0].mb->db.db
   Processors = malloc(sizeof(struct EventProcessor) * Num_Processors);
 
+  struct Log *Logs = malloc(sizeof(struct Log) * (Num_Processors + Num_Sources));
+  
   for (int i=0; i<Num_Processors; i++) {
     ep_t eproc = &Processors[i];
     eproc->id = id; id++;
+    eproc->end_flag = 0;
+    
     eproc->mb = &Mailboxes[eproc->id];
-
     eproc->mb->mb = malloc(sizeof(struct MailBox_Slot) * Num_Sources);
     
     eproc->eventSignal = eproc->mb->db;
-    eproc->end_flag = 0;
+    
+    eproc->log = &Logs[eproc->id];
+    eproc->log->buffer = malloc(sizeof(struct Log_Entry) * BUFFER_SIZE);
   }
 
   /* ------- Run Event Processor ------- */
@@ -701,7 +722,6 @@ main(int argc, char **argv)
   pthread_barrier_wait(&epbarrier);
   pthread_barrier_init(&epbarrier, NULL, Num_Processors+1);  // reset the barrier
 
-
   /* ------- Init Sources ------- */
   struct Source *Sources = NULL;
   Sources = malloc(sizeof(struct Source) * Num_Sources);
@@ -710,25 +730,28 @@ main(int argc, char **argv)
     source_t src = &Sources[i];
     src->id      = id; id++;
     src->ep_id = choose_ep(); // ep id 
-    src->sleep   = srcsleep;
     src->work_type = choose_work(work_perc);
     src->work_func = work_translate(src->work_type);
-    src->mb = &Mailboxes[src->ep_id];
     
     source_event_reset(&src->event);
     src->end_flag = 0;
-    src->totalns = 0;
-    src->minns   = (uint64_t)-1;
-    src->maxns   = 0;
-    src->count   = 0;
 
+    double mod_perc = (double)(rand()%(DELAYADD + 1))/100.0; // rand()%((max+1)-min) + min
+    double delay_modifier = srcsleep * mod_perc;
+    src->sleep_mod = delay_modifier;
+    src->sleep = ( (rand()%2) == 0 ) ? srcsleep + delay_modifier : srcsleep - delay_modifier;
+    //printf("sleep[%d]: sleep = %f, modifier = %f\n", src->id, src->sleep, src->sleep_mod);
+    
     // Mailbox slot init
+    src->mb = &Mailboxes[src->ep_id];
     struct MailBox_Slot *mb_slot = &(src->mb->mb[src->id - 1]);
     mb_slot->id = src->id;
     mb_slot->event_num = 0;
     mb_slot->work_func = src->work_func;
     mb_slot->event = &src->event;
 
+    src->log = &Logs[src->id];
+    src->log->buffer = malloc(sizeof(struct Log_Entry) * BUFFER_SIZE);
   }
 
 #ifndef GPU_SOURCE
@@ -792,33 +815,13 @@ main(int argc, char **argv)
   }
 
   fprintf(latency_stream, "EventID, SrcID, EpID, TS\n");
-  // Start logging thread
-  pthread_t logger_thread;
-  int end_flag = 0;
-  struct Log arg = {latency_stream, &end_flag};
-  //int log_pid;
-  pthread_create(&logger_thread, NULL, consumer, (void *) &arg);
   
   // Start the Benchmark (Sources)
 #ifdef GPU_SOURCE
-  /* if (gpu_source_start(&(Sources[0].mb->db.db), */
-  /*                      &(Sources[0].event.state), */
-  /*                      gpu_events, gpu_interval_ns) != 0) { */
-  /*   fprintf(stderr, "gpu_source_start: %s\n", gpu_source_last_error()); */
-  /*   exit(EXIT_FAILURE); */
-  /* } */
-
   int THREADS_PER_BLOCK = 16;
   int NUM_BLOCKS = (Num_Sources+THREADS_PER_BLOCK-1)/THREADS_PER_BLOCK;
   kernel_wrapper(NUM_BLOCKS, THREADS_PER_BLOCK, Num_Sources, Sources);
   
-  
-  /* // explicitly destroys the primary CUDA context  */
-  /* // and releases all allocated resources associated with the current device in the current host process */
-  /* if (gpu_source_reset() != 0) { */
-  /*   fprintf(stderr, "gpu_source_reset: %s\n", gpu_source_last_error()); */
-  /*   exit(EXIT_FAILURE); */
-  /* } */
 #else
   pthread_barrier_wait(&srcbarrier);
 #endif
@@ -851,9 +854,23 @@ main(int argc, char **argv)
   // Wait for all idle (and source) threads to clean up and return
   pthread_barrier_wait(&endbarrier);
   
-  // End Logging Thread
-  end_flag = 1;
-  pthread_join(logger_thread, NULL);
+#ifdef GPU_SOURCE
+  // explicitly destroys the primary CUDA context
+  // and releases all allocated resources associated with the current device in the current host process
+  gpu_source_reset();
+#endif
+  
+  int write_index;
+  struct Log_Item data;
+  struct Log cur_log;
+  for (int i = 0; i < id; i++) {
+    cur_log = Logs[i];
+    write_index = cur_log.write_index;
+    for ( int j = 0; j < write_index; j++) {
+      data = cur_log.buffer[j];
+      fprintf(latency_stream, "%d %d %d %ld\n", data.eventID, data.srcID, data.epID, data.time);
+    }
+  }
   
   /* ------- Latency Logging ------- */
 
